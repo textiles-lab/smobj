@@ -324,6 +324,8 @@ int main(int argc, char **argv) {
 					assert(f);
 					assert(fei < f->edges.size());
 					sm::Library::Face::Edge const &fe = f->edges[fei];
+					
+					//TODO: if face_to_insert[nr][nc] is not -1U, then check against the indicated face instead of all candidates
 
 					for (sm::Library::Face const *n : candidates[nr][nc]) {
 						assert(n);
