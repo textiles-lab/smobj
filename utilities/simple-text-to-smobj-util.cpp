@@ -172,26 +172,28 @@ int main(int argc, char **argv) {
 	//i want to be able to index on pattern_as_string[rownum][stitchnum]
 	std::vector< std::vector< std::string > > pattern_as_string;
 	if(version == "new"){
+		std::unordered_map<std::string, uint32_t> key_to_L;
+
+		auto get_L = [&mesh, &key_to_L, &templates](sm::Library::Face const &face) -> uint32_t {
+			std::string key = face.name;
+			for (auto const &e : face.edges) {
+				key += std::to_string(static_cast<int>(e.direction));
+				key += e.type;
+			}
+			auto f = key_to_L.find(key);
+			if (f != key_to_L.end()) {
+				return f->second;
+			}
+			key_to_L[key] = mesh.library.size();
+			mesh.library.emplace_back(face.key());
+			templates.emplace_back();
+			for (auto const &e : face.edges) {
+				templates.back().emplace_back(e.vertex);
+			}
+			return mesh.library.size()-1;
+		};
 		{ //take the textfile and fill in the candidates
-			std::unordered_map<std::string, uint32_t> key_to_L;
-			[[maybe_unused]] auto get_L = [&mesh, &key_to_L, &templates](sm::Library::Face const &face) -> uint32_t {
-				std::string key = face.name;
-				for (auto const &e : face.edges) {
-					key += std::to_string(static_cast<int>(e.direction));
-					key += e.type;
-				}
-				auto f = key_to_L.find(key);
-				if (f != key_to_L.end()) {
-					return f->second;
-				}
-				key_to_L[key] = mesh.library.size();
-				mesh.library.emplace_back(face.key());
-				templates.emplace_back();
-				for (auto const &e : face.edges) {
-					templates.back().emplace_back(e.vertex);
-				}
-				return mesh.library.size()-1;
-			};
+			
 
 			std::unordered_map< std::string, uint32_t > open_edges;
 			
@@ -282,6 +284,9 @@ int main(int argc, char **argv) {
 			}
 		}
 		
+		//for each row and column, the number here represents the index of the chosen face from
+		// candidates[r][c]. usage is candidates[r][c][face_to_insert]
+		std::vector< std::vector< unsigned int > > face_to_insert; 
 
 		//second pass
 		{
@@ -291,9 +296,7 @@ int main(int argc, char **argv) {
 			// option for one to change the order of creation depending on the craft
 			std::vector< std::pair< unsigned int, unsigned int > > stitch_order; 
 
-			//for each row and column, the number here represents the index of the chosen face from
-			// candidates[r][c]. usage is candidates[r][c][face_to_insert]
-			std::vector< std::vector< unsigned int > > face_to_insert; 
+			
 
 			
 			auto face_fits_here = [&candidates](unsigned int r, unsigned int c, sm::Library::Face const *f) -> bool {
@@ -372,28 +375,27 @@ int main(int argc, char **argv) {
 				bool fit_found = false;
 
 				//starting from the candidates that have yet to be tried for this stitch
-				for (size_t s = next_try[stitch_number]; s < current_candidates.size(); ++c){
+				for (size_t s = next_try[stitch_number]; s < current_candidates.size(); ++s){
 					// if it fits
 					if (face_fits_here(r,c,current_candidates[s])){
 						face_to_insert[r][c] = s;
-						next_try[stitch_number] = c+1;
+						next_try[stitch_number] = s+1;
 						fit_found = true;
 						break;
 					}
 				}
 				
 
-
+				steps++;
 				if (fit_found){
 					stitch_number++;
-					steps++;
 					continue;
 				}
 				//if here, there is a stitch where no possible fit is good.
 				// so we must back up
 				//clear the next tries and the face to insert for this stitch
 				next_try[stitch_number] = 0;
-				face_to_insert[stitch_number].assign(pattern_as_string[stitch_number].size(), -1U);
+				face_to_insert[r][c] = -1U;
 
 
 				//if we can no longer back up, then we failed to find a pattern
@@ -406,6 +408,71 @@ int main(int argc, char **argv) {
 				}
 				stitch_number--;
 				
+			}
+
+		}
+		{
+			// from the face_to_insert, build the mesh here.
+			uint32_t left_edge = 3;
+			uint32_t right_edge = 1; 
+			uint32_t top_edge = 2;
+			uint32_t bottom_edge = 0;
+
+			auto add_face = [&mesh, &get_L](sm::Library::Face const &face) -> uint32_t{
+				mesh.faces.emplace_back();
+
+					sm::Mesh::Face &m_face = mesh.faces.back();
+					m_face.type = get_L(face);
+
+					for (uint32_t e = 0; e < face.edges.size(); ++e){
+						m_face.emplace_back(mesh.vertices.size());
+						mesh.vertices.emplace_back(std::numeric_limits<float>::quiet_NaN());
+					}
+
+					return mesh.faces.size()-1;	
+			};
+
+			//stitch_faces[r][c]
+			//this will help us make the connections later. 
+			std::vector< std::vector< uint32_t > > stitch_faces;
+			for(unsigned int r = 0; r < pattern_as_string.size(); ++r){
+				stitch_faces.emplace_back();
+				//we can place turning chains and things here
+				unsigned int num_stitches_in_row = pattern_as_string[r].size();
+				for (unsigned int c = 0; c < num_stitches_in_row; ++c){
+					assert(face_to_insert[r][c] != -1U && "second pass should have picked every stitch");
+
+					sm::Library::Face const &face = *candidates[r][c][face_to_insert[r][c]];
+
+					//add face
+					stitch_faces[r].emplace_back(add_face(face));
+					//connect the faces 
+					//left
+					//bottom
+				}
+			}
+			auto connect = [&mesh](uint32_t face_a, uint32_t edge_a, uint32_t face_b, uint32_t edge_b) {
+				mesh.connections.emplace_back();
+				sm::Mesh::Connection &con = mesh.connections.back();
+				con.a.face = face_a;
+				con.a.edge = edge_a;
+				con.b.face = face_b;
+				con.b.edge = edge_b;
+				con.flip = true;
+			};
+			for (unsigned int r = 0; r < stitch_faces.size(); ++r){
+				std::vector<uint32_t> const &row = stitch_faces[r];
+				for (unsigned int c = 0; c + 1 < row.size(); ++c){
+					connect(row[c], right_edge, row[c+1], left_edge);
+				}
+				if (r >0){
+					//each stitch sits on the stitch below it
+					std::vector<uint32_t> const &below = stitch_faces[r-1];
+					for (unsigned int c = 0; c < row.size() && c < below.size(); ++c){
+						connect(below[c], top_edge, row[c], bottom_edge);
+					}
+				}
+			
 			}
 
 		}
